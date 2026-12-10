@@ -104,6 +104,52 @@
     .list-item:last-child { border-bottom: none; }
     .pill-btn { padding: 6px 12px; border-radius: 8px; border: none; font-size: 12px; font-weight: 600; cursor: pointer; }
     #site-qr-box { display: flex; flex-direction: column; align-items: center; padding: 16px; background: #fff; border-radius: 14px; border: 1px dashed var(--border); }
+    
+    /* Modern Admin Auth Sheet */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.45);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  display: none;
+  align-items: flex-end;
+  justify-content: center;
+  z-index: 60;
+  padding: 14px;
+}
+.modal-backdrop.open {
+  display: flex;
+}
+.modal-sheet {
+  width: 100%;
+  max-width: 440px;
+  background: var(--card);
+  border-radius: 24px;
+  padding: 22px;
+  border: 1px solid var(--border);
+  box-shadow: 0 20px 40px rgba(15, 23, 42, 0.18);
+  animation: slideUp 0.22s ease-out;
+}
+@keyframes slideUp {
+  from { transform: translateY(24px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+.modal-handle {
+  width: 38px;
+  height: 4px;
+  background: #cbd5e1;
+  border-radius: 999px;
+  margin: 0 auto 16px auto;
+}
+.modal-actions {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+
   </style>
 </head>
 <body>
@@ -230,6 +276,31 @@
       </div>
     </div>
   </div>
+
+
+    <!-- MODERN ADMIN LOGIN MODAL -->
+<div id="admin-auth-modal" class="modal-backdrop" onclick="handleBackdropClick(event)">
+  <div class="modal-sheet" onclick="event.stopPropagation()">
+    <div class="modal-handle"></div>
+    <h2>Admin Verification</h2>
+    <p class="sub">Enter your authorized admin email and PIN to access controls.</p>
+
+    <label>Admin Email</label>
+    <input type="email" id="modal-admin-email" placeholder="name@example.com" autocomplete="email" />
+
+    <label>Admin PIN</label>
+    <input type="password" id="modal-admin-pin" inputmode="numeric" maxlength="6" placeholder="••••" autocomplete="current-password" />
+
+    <div id="admin-modal-toast" class="toast"></div>
+
+    <div class="modal-actions">
+      <button type="button" class="btn btn-outline" style="margin-top:0;" onclick="closeAdminModal()">Cancel</button>
+      <button type="button" class="btn btn-primary" id="modal-admin-submit" onclick="submitAdminAuth()">Unlock Admin</button>
+    </div>
+  </div>
+</div>
+
+
 
 <script>
   // PASTE YOUR GOOGLE APPS SCRIPT WEB APP URL BELOW
@@ -409,59 +480,111 @@
 
   // ADMIN FUNCTIONS
   async function openAdminModal() {
-    const pin = prompt("Enter Admin PIN:");
-    if (!pin) return;
-    currentAdminPin = pin;
+  document.getElementById('admin-modal-toast').style.display = 'none';
+  document.getElementById('modal-admin-pin').value = '';
+  document.getElementById('admin-auth-modal').classList.add('open');
+  setTimeout(() => document.getElementById('modal-admin-email').focus(), 120);
+}
 
-    try {
-      const data = await apiCall({ route: "admin_data", adminPin: pin });
-      if (data.status !== 'success') return alert(data.message);
+function closeAdminModal() {
+  document.getElementById('admin-auth-modal').classList.remove('open');
+}
 
-      document.getElementById('auth-view').style.display = 'none';
-      document.getElementById('staff-view').style.display = 'none';
-      document.getElementById('admin-view').style.display = 'block';
+function handleBackdropClick(e) {
+  if (e.target.id === 'admin-auth-modal') closeAdminModal();
+}
 
-      const qrBox = document.getElementById('qrcode');
-      qrBox.innerHTML = "";
-      new QRCode(qrBox, { text: data.qrSecret, width: 180, height: 180 });
+async function submitAdminAuth() {
+  const email = document.getElementById('modal-admin-email').value.trim();
+  const pin = document.getElementById('modal-admin-pin').value.trim();
+  const btn = document.getElementById('modal-admin-submit');
 
-      document.getElementById('admin-date-label').textContent = `Date: ${data.today} (${data.todayLogs.length} logs)`;
-      document.getElementById('admin-logs-list').innerHTML = data.todayLogs.length
-        ? data.todayLogs.map(l => `
-          <div class="list-item">
-            <div><strong>${l.name}</strong> (${l.staffId})<br><span style="color:var(--muted); font-size:12px;">IN: ${l.inTime || '-'} | OUT: ${l.outTime || '-'}</span></div>
-            <span class="badge">${l.status}</span>
-          </div>`).join('')
-        : '<p class="sub">No logs recorded yet today.</p>';
+  if (!email || !pin) {
+    return showToast('admin-modal-toast', 'Both Admin Email and PIN are required.', 'error');
+  }
 
-      document.getElementById('admin-staff-list').innerHTML = data.staff.map(s => {
-        const isAct = s.status === 'ACTIVE';
-        return `
-          <div class="list-item">
-            <div><strong>${s.name}</strong> (${s.staffId})<br><span style="color:var(--muted); font-size:12px;">${s.role} • ${s.shiftStart}–${s.shiftEnd}</span></div>
-            <button class="pill-btn" style="background:${isAct ? '#dcfce7' : '#fef3c7'}; color:${isAct ? '#166534' : '#92400e'};"
-              onclick="toggleStaffStatus('${s.staffId}', '${isAct ? 'INACTIVE' : 'ACTIVE'}')">
-              ${s.status}
-            </button>
-          </div>`;
-      }).join('');
-    } catch (e) {
-      alert("Error loading Admin panel.");
+  currentAdminEmail = email;
+  currentAdminPin = pin;
+  btn.disabled = true;
+  btn.textContent = 'Verifying...';
+  showToast('admin-modal-toast', 'Checking credentials...', 'info');
+
+  try {
+    const data = await apiCall({
+      route: "admin_data",
+      adminEmail: currentAdminEmail,
+      adminPin: currentAdminPin
+    });
+
+    if (data.status !== 'success') {
+      showToast('admin-modal-toast', data.message || 'Access denied.', 'error');
+      return;
     }
-  }
 
-  async function toggleStaffStatus(staffId, newStatus) {
-    const data = await apiCall({ route: "admin_update_staff", adminPin: currentAdminPin, staffId, newStatus });
+    closeAdminModal();
+    renderAdminDashboard(data);
+  } catch (e) {
+    showToast('admin-modal-toast', 'Network error while verifying admin.', 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Unlock Admin';
+  }
+}
+
+function renderAdminDashboard(data) {
+  document.getElementById('auth-view').style.display = 'none';
+  document.getElementById('staff-view').style.display = 'none';
+  document.getElementById('admin-view').style.display = 'block';
+
+  const qrBox = document.getElementById('qrcode');
+  qrBox.innerHTML = "";
+  new QRCode(qrBox, { text: data.qrSecret, width: 180, height: 180 });
+
+  document.getElementById('admin-date-label').textContent = `Date: ${data.today} (${data.todayLogs.length} logs)`;
+  document.getElementById('admin-logs-list').innerHTML = data.todayLogs.length
+    ? data.todayLogs.map(l => `
+      <div class="list-item">
+        <div><strong>${l.name}</strong> (${l.staffId})<br><span style="color:var(--muted); font-size:12px;">IN: ${l.inTime || '-'} | OUT: ${l.outTime || '-'}</span></div>
+        <span class="badge">${l.status}</span>
+      </div>`).join('')
+    : '<p class="sub">No logs recorded yet today.</p>';
+
+  document.getElementById('admin-staff-list').innerHTML = data.staff.map(s => {
+    const isAct = s.status === 'ACTIVE';
+    return `
+      <div class="list-item">
+        <div><strong>${s.name}</strong> (${s.staffId})<br><span style="color:var(--muted); font-size:12px;">${s.role} • ${s.shiftStart}–${s.shiftEnd}</span></div>
+        <button class="pill-btn" style="background:${isAct ? '#dcfce7' : '#fef3c7'}; color:${isAct ? '#166534' : '#92400e'};"
+          onclick="toggleStaffStatus('${s.staffId}', '${isAct ? 'INACTIVE' : 'ACTIVE'}')">
+          ${s.status}
+        </button>
+      </div>`;
+  }).join('');
+}
+
+async function toggleStaffStatus(staffId, newStatus) {
+  try {
+    const data = await apiCall({
+      route: "admin_update_staff",
+      adminEmail: currentAdminEmail,
+      adminPin: currentAdminPin,
+      staffId,
+      newStatus
+    });
     alert(data.message);
-    openAdminModal();
+    if (data.status === "success") {
+      const refreshed = await apiCall({
+        route: "admin_data",
+        adminEmail: currentAdminEmail,
+        adminPin: currentAdminPin
+      });
+      if (refreshed.status === "success") renderAdminDashboard(refreshed);
+    }
+  } catch (e) {
+    alert("Failed to update staff status.");
   }
+}
 
-  function closeAdmin() {
-    document.getElementById('admin-view').style.display = 'none';
-    const saved = localStorage.getItem('facility_staff_session');
-    if (saved) document.getElementById('staff-view').style.display = 'block';
-    else document.getElementById('auth-view').style.display = 'block';
-  }
 </script>
 </body>
 </html>
