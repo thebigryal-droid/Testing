@@ -150,12 +150,19 @@
 }
 
 
+.scan-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 10px; }
+.btn-in { background: var(--primary); color: #fff; }
+.btn-out { background: var(--danger); color: #fff; }
+.btn-cancel { background: #e2e8f0; color: var(--text); margin-top: 10px; display: none; }
+
+
+
   </style>
 </head>
 <body>
 
   <div class="topbar">
-    <div class="brand"><span class="brand-dot"></span> FacilityAttendance By Abis Rizvi</div>
+    <div class="brand"><span class="brand-dot"></span> FacilityPulse</div>
     <button class="admin-trigger" onclick="openAdminModal()">Admin</button>
   </div>
 
@@ -239,7 +246,13 @@
           </div>
         </div>
 
-        <button class="btn btn-primary" id="scan-btn" onclick="startScanner()">Scan Site QR Code</button>
+        <div class="scan-actions">
+  <button class="btn btn-in" onclick="startScanner('IN')">Scan IN</button>
+  <button class="btn btn-out" onclick="startScanner('OUT')">Scan OUT</button>
+</div>
+<div id="reader" style="display:none;"></div>
+<button class="btn btn-cancel" id="cancel-scan-btn" onclick="stopScanner()">Cancel Camera</button>
+
         <div id="reader" style="display:none;"></div>
         <div id="scan-toast" class="toast"></div>
       </div>
@@ -308,6 +321,7 @@
 
   let html5QrCode = null;
   let isScanning = false;
+  let pendingScanAction = null;
   let currentAdminPin = "";
 
   // Register Service Worker for PWA Installation
@@ -419,64 +433,78 @@
     }
   }
 
-  function startScanner() {
-    const readerEl = document.getElementById('reader');
-    if (isScanning) return;
-    readerEl.style.display = 'block';
-    isScanning = true;
+function startScanner(action) {
+  if (isScanning) return;
+  pendingScanAction = action; // "IN" or "OUT"
+  isScanning = true;
 
-    html5QrCode = new Html5Qrcode("reader");
-    html5QrCode.start(
-      { facingMode: "environment" },
-      { fps: 10, qrbox: { width: 220, height: 220 } },
-      async (decodedText) => {
-        await html5QrCode.stop();
-        readerEl.style.display = 'none';
-        isScanning = false;
-        processAttendanceScan(decodedText);
-      },
-      () => {}
-    ).catch(err => {
-      isScanning = false;
-      showToast('scan-toast', 'Camera permission denied or unavailable.', 'error');
+  const readerEl = document.getElementById('reader');
+  const cancelBtn = document.getElementById('cancel-scan-btn');
+  readerEl.style.display = 'block';
+  cancelBtn.style.display = 'block';
+  showToast('scan-toast', `Point camera at Site QR to Check ${action}...`, 'info');
+
+  html5QrCode = new Html5Qrcode("reader");
+  html5QrCode.start(
+    { facingMode: "environment" },
+    { fps: 10, qrbox: { width: 220, height: 220 } },
+    async (decodedText) => {
+      await stopScanner();
+      processAttendanceScan(decodedText, pendingScanAction);
+    },
+    () => {}
+  ).catch(() => {
+    stopScanner();
+    showToast('scan-toast', 'Camera permission denied or unavailable.', 'error');
+  });
+}
+
+async function stopScanner() {
+  if (html5QrCode && isScanning) {
+    try { await html5QrCode.stop(); } catch (e) {}
+  }
+  isScanning = false;
+  document.getElementById('reader').style.display = 'none';
+  document.getElementById('cancel-scan-btn').style.display = 'none';
+}
+
+function processAttendanceScan(qrText, action) {
+  showToast('scan-toast', `Logging Check-${action} (Verifying GPS & IST Time)...`, 'info');
+  const session = JSON.parse(localStorage.getItem('facility_staff_session'));
+
+  navigator.geolocation.getCurrentPosition(
+    (pos) => submitScan(session, qrText, action, pos.coords.latitude, pos.coords.longitude),
+    () => submitScan(session, qrText, action, null, null),
+    { enableHighAccuracy: true, timeout: 6000 }
+  );
+}
+
+async function submitScan(session, qrText, action, lat, lng) {
+  try {
+    const data = await apiCall({
+      route: "scan",
+      staffId: session.profile.staffId,
+      pin: session.pin,
+      qrText,
+      action,
+      lat,
+      lng
     });
-  }
 
-  function processAttendanceScan(qrText) {
-    showToast('scan-toast', 'Verifying GPS & IST Server Time...', 'info');
-    const session = JSON.parse(localStorage.getItem('facility_staff_session'));
-
-    navigator.geolocation.getCurrentPosition(
-      (pos) => submitScan(session, qrText, pos.coords.latitude, pos.coords.longitude),
-      () => submitScan(session, qrText, null, null),
-      { enableHighAccuracy: true, timeout: 6000 }
-    );
-  }
-
-  async function submitScan(session, qrText, lat, lng) {
-    try {
-      const data = await apiCall({
-        route: "scan",
-        staffId: session.profile.staffId,
-        pin: session.pin,
-        qrText,
-        lat,
-        lng
-      });
-
-      showToast('scan-toast', data.message, data.status === 'success' ? 'success' : 'error');
-      if (data.status === 'success') {
-        if (data.action === 'IN') {
-          document.getElementById('stat-in').textContent = data.time;
-          document.getElementById('prof-badge').textContent = data.attendanceStatus;
-        } else if (data.action === 'OUT') {
-          document.getElementById('stat-out').textContent = data.time;
-        }
+    showToast('scan-toast', data.message, data.status === 'success' ? 'success' : 'error');
+    if (data.status === 'success') {
+      if (data.action === 'IN') {
+        document.getElementById('stat-in').textContent = data.time;
+        document.getElementById('prof-badge').textContent = data.attendanceStatus;
+      } else if (data.action === 'OUT') {
+        document.getElementById('stat-out').textContent = data.time;
       }
-    } catch (e) {
-      showToast('scan-toast', 'Network error while logging.', 'error');
     }
+  } catch (e) {
+    showToast('scan-toast', 'Network error while logging.', 'error');
   }
+}
+
 
   // ADMIN FUNCTIONS
   async function openAdminModal() {
